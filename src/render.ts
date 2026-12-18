@@ -1,3 +1,4 @@
+import { makeRain } from './rain';
 // three.js renderer: procedural terrain, instanced procedural unit meshes, particles, beams, fog of war.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -211,19 +212,35 @@ class Particles {
     g.setAttribute('psize', new THREE.BufferAttribute(this.size, 1));
     g.setAttribute('pseed', new THREE.BufferAttribute(this.seed, 1));
     this.mat = new THREE.ShaderMaterial({
-      uniforms: { scale: { value: 600 }, uLit: { value: additive ? 0 : 1 } },
+      uniforms: { scale: { value: 600 }, uLit: { value: additive ? 0 : 1 }, lightDir: { value: new THREE.Vector2() }, daylight: { value: 1 } },
       vertexShader: `attribute vec4 pcol; attribute float psize; attribute float pseed; varying vec4 vc; varying float vs; uniform float scale;
-        void main(){ vc=pcol; vs=pseed; vec4 mv=modelViewMatrix*vec4(position,1.0); gl_Position=projectionMatrix*mv; gl_PointSize=min(700.0, psize*scale/max(1.0,-mv.z)); }`,
-      fragmentShader: `varying vec4 vc; varying float vs; uniform float uLit;
+        void main(){ vc=pcol; vs=pseed; vec4 mv=modelViewMatrix*vec4(position,1.0); gl_Position=projectionMatrix*mv;
+          // Pull only depth forward so large puffs blend across the ground contact.
+          vec4 front=projectionMatrix*vec4(mv.xy,min(-1.0,mv.z+psize*0.23),1.0);
+          gl_Position.z=max(-gl_Position.w,front.z*gl_Position.w/front.w);
+          gl_PointSize=min(700.0, psize*scale/max(1.0,-mv.z)); }`,
+      fragmentShader: `varying vec4 vc; varying float vs; uniform float uLit, daylight; uniform vec2 lightDir;
         float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
         float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x), mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x), f.y); }
         void main(){
           vec2 uv=gl_PointCoord-0.5; float an=vs*6.283; float c=cos(an), s=sin(an); vec2 r=vec2(uv.x*c-uv.y*s, uv.x*s+uv.y*c);
           float nz=n(r*5.0+vs*37.0)*0.65+n(r*11.0+vs*91.0)*0.35;
           float d=length(uv)+(nz-0.5)*0.24;
-          float a=smoothstep(0.5,0.12,d)*vc.a; if(a<0.004) discard;
+          float a=(1.0-smoothstep(0.1,0.5,d))*vc.a; if(a<0.004) discard;
           vec3 col=vc.rgb*(0.75+0.5*nz);
-          col*=mix(1.0, 0.72+0.5*(0.5-gl_PointCoord.y), uLit);
+          if(uLit>0.5){
+            // Rounded, broken lobes with a silver edge facing the sun.
+            vec2 slope=uv*1.85+(vec2(n(r*9.0+vs),nz)-0.5)*0.56;
+            float rim=smoothstep(0.18,0.43,d);
+            float light=clamp(0.52+dot(slope,lightDir)-uv.y*0.43,0.0,1.0);
+            col*=mix(vec3(0.33,0.39,0.47),vec3(1.25,1.19,1.08),light);
+            col+=vec3(0.24,0.21,0.17)*rim*light*light;
+            col*=daylight;
+          }else{
+            float core=1.0-smoothstep(0.0,0.32,d);
+            col*=0.61+0.99*core;
+            col+=vec3(0.39,0.12,0.025)*core*core;
+          }
           gl_FragColor=vec4(col,a); }`,
       transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
     });
@@ -307,6 +324,8 @@ export class Renderer {
 
   /** set once at start-up on phones and tablets: lower resolution, fewer particles, smaller shadow map, no MSAA */
   static mobile = false;
+  rain = 0;
+  private showers: ReturnType<typeof makeRain>;
   constructor(canvas: HTMLCanvasElement, game: Game, me: Team, quality: number) {
     if (Renderer.mobile) quality = Math.min(quality, 1);
     this.game = game; this.map = game.map; this.me = me; this.quality = quality;
@@ -503,7 +522,7 @@ export class Renderer {
       const lo = tile(x, y, 256, 4, 41) * 0.6 + tile(x, y, 256, 9, 43) * 0.3 + tile(x, y, 256, 20, 45) * 0.1, hi = tile(x, y, 256, 24, 47) * 0.6 + tile(x, y, 256, 60, 49) * 0.4;
       return [lo * 255, hi * 255, 0, 255];
     });
-    const tmat = new THREE.MeshStandardMaterial({ vertexColors: true, map: detail, normalMap: tnrm, normalScale: new THREE.Vector2(0.9, 0.9), roughness: 0.94, metalness: 0, envMapIntensity: 0.55 });
+    const tmat = new THREE.MeshStandardMaterial({ vertexColors: true, map: detail, normalMap: tnrm, normalScale: new THREE.Vector2(0.48, 0.48), roughness: 0.94, metalness: 0, envMapIntensity: 0.55 });
     tmat.onBeforeCompile = sh => {
       sh.uniforms.uTime = this.uTime; sh.uniforms.uCloud = { value: cloud }; sh.uniforms.uRoad = { value: roadTex }; sh.uniforms.uHard = { value: hardTex }; sh.uniforms.uSize = { value: map.size };
       sh.uniforms.uSnow = this.uSeason.snow; sh.uniforms.uMud = this.uSeason.mud; sh.uniforms.uDry = this.uSeason.dry;
@@ -512,7 +531,10 @@ export class Renderer {
         float cl = smoothstep(0.42, 0.68, texture2D(uCloud, vWxz/1100.0 + uTime*vec2(0.0035, 0.002)).r);
         diffuseColor.rgb *= mix(1.0, 0.6, cl);`).replace('#include <color_fragment>', `#include <color_fragment>
         float n1 = texture2D(uCloud, vWxz/41.0).g, n2 = texture2D(uCloud, vWxz/260.0).r, n3 = texture2D(uCloud, vWxz/6.3).g;
-        diffuseColor.rgb *= (0.84 + 0.32*n1) * (0.86 + 0.28*n3);
+        // Broad patches of straw and cool grass remain legible at strategy zoom.
+        float meadow = smoothstep(0.31,0.68,n2*0.8+n1*0.2);
+        diffuseColor.rgb *= mix(vec3(0.80,0.97,1.16),vec3(1.30,1.11,0.87),meadow);
+        diffuseColor.rgb *= (0.92 + 0.16*n1) * (0.95 + 0.10*n3);
         // paved ground: cracked, patched concrete in the districts; asphalt roads with worn edge lines and centre dashes
         float rdist = texture2D(uRoad, vWxz/uSize).r * 31.875;
         float roadK = 1.0 - smoothstep(3.1, 3.6, rdist), hk = max(vMat, roadK);
@@ -528,6 +550,11 @@ export class Renderer {
         float wear = smoothstep(0.3, 0.62, texture2D(uCloud, vWxz/19.0).g);
         float edge = 1.0 - smoothstep(0.09, 0.2, abs(rdist - 2.75));
         float dash = (1.0 - smoothstep(0.09, 0.18, rdist))*step(0.5, fract((vWxz.x + vWxz.y)/7.5));
+        // Twin worn wheel paths and a broken gravel shoulder.
+        float rut = 1.0-smoothstep(0.09,0.37,abs(abs(rdist-1.51)-0.68));
+        asph *= 1.0-rut*(0.13+0.17*uMud);
+        float shoulder = 1.0-smoothstep(3.25,5.8,rdist+n1*1.1);
+        diffuseColor.rgb = mix(diffuseColor.rgb,vec3(0.245,0.21,0.16)*(0.68+0.72*hard.g),shoulder*0.64);
         asph = mix(asph, vec3(0.42, 0.42, 0.39), max(edge, dash)*wear*0.85);
         asph = mix(asph, diffuseColor.rgb*0.8, (1.0 - smoothstep(2.4, 3.6, rdist))*0.0 + smoothstep(2.9, 3.6, rdist)*0.5*n3);
         diffuseColor.rgb = mix(diffuseColor.rgb, asph, roadK);
@@ -537,7 +564,7 @@ export class Renderer {
         float sc = smoothstep(0.78 - uSnow*0.95, 1.0 - uSnow*0.95, n1*0.5 + n2*0.5) * (1.0 - 0.6*hk);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.83, 0.86, 0.91)*(0.86 + 0.2*n3), sc*min(1.0, uSnow*1.4));`).replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         // standing water in the mud and on wet asphalt mirrors the sky; packed snow has a soft sheen
-        roughnessFactor = mix(roughnessFactor, 0.78, roadK);
+        roughnessFactor = mix(roughnessFactor, 0.78-0.15*rut, roadK);
         roughnessFactor = mix(roughnessFactor, 0.22, uMud*smoothstep(0.45, 0.7, n2*0.6 + n1*0.4)*(1.0 - 0.5*hk));
         roughnessFactor = mix(roughnessFactor, 0.6, sc*min(1.0, uSnow*1.4));`);
     };
@@ -654,6 +681,9 @@ export class Renderer {
     const pk = Renderer.mobile ? 0.45 : 1;
     this.fire = new Particles(Math.round((quality >= 1 ? 9000 : 4000) * pk), true); this.smoke = new Particles(Math.round((quality >= 1 ? 4000 : 1500) * pk), false);
     this.scene.add(this.smoke.pts, this.fire.pts);
+    this.showers = makeRain(quality === 2 ? 6200 : quality ? 3200 : 1200);
+    this.scene.add(this.showers);
+
 
     this.ghost = new THREE.Group(); this.ghost.visible = false; this.scene.add(this.ghost);
     this.ghostMat = new THREE.MeshBasicMaterial({ color: 0x40ff80, transparent: true, opacity: 0.45, depthWrite: false });
@@ -679,13 +709,20 @@ export class Renderer {
         uniforms: { tDiffuse: { value: null }, uHeat: { value: 0 }, uT: this.uTime, uCold: this.uSeason.snow, uFlir: { value: 0 } },
         vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
         fragmentShader: `uniform sampler2D tDiffuse; uniform float uHeat, uT, uCold, uFlir; varying vec2 vUv;
-          void main(){ vec3 c=texture2D(tDiffuse, vUv).rgb; vec2 d=vUv-0.5; float v=smoothstep(0.85, 0.25, length(d*vec2(1.0,0.82)));
-            // bleach-bypass war-footage grade: pulled saturation, crushed blacks, a cold cast in winter, film grain
-            float l=dot(c, vec3(0.299,0.587,0.114)); c=mix(vec3(l), c, 0.84); c=(c-0.5)*1.12+0.5;
-            c*=mix(vec3(1.0), vec3(0.94,0.98,1.05), uCold);
-            c*=mix(0.58, 1.0, v); c.r+=uHeat*(1.0-v)*0.12;
+          void main(){ vec3 c=texture2D(tDiffuse, vUv).rgb; vec2 d=vUv-0.5; float v=1.0-smoothstep(0.26, 0.8, length(d*vec2(1.0,0.82)));
+            // Restore fine silhouettes after MSAA and bloom without ringing on bright snow.
+            vec2 px=1.0/vec2(textureSize(tDiffuse,0));
+            vec3 avg=(texture2D(tDiffuse,vUv+vec2(px.x,0)).rgb+texture2D(tDiffuse,vUv-vec2(px.x,0)).rgb+
+                      texture2D(tDiffuse,vUv+vec2(0,px.y)).rgb+texture2D(tDiffuse,vUv-vec2(0,px.y)).rgb)*0.25;
+            c+=clamp((c-avg)*0.52,-0.039,0.039);
+            float l=dot(c,vec3(0.2126,0.7152,0.0722));
+            c=mix(vec3(l),c,1.04-uCold*0.15);
+            c+=0.22*c*(1.0-c)*(2.0*c-1.0);
+            c+=vec3(0.007,0.018,0.035)*(1.0-smoothstep(0.0,0.52,l));
+            c*=mix(vec3(1.045,1.013,0.96),vec3(0.965,0.995,1.04),uCold)*mix(0.78,1.0,v);
+            c.r+=uHeat*(1.0-v)*0.12;
             float g=fract(sin(dot(vUv*vec2(1920.0,1080.0)+fract(uT)*71.0, vec2(12.9898,78.233)))*43758.5453);
-            c+=(g-0.5)*0.045;
+            c+=(g-0.5)*0.015;
             if (uFlir > 0.5) { // white-hot thermal imager: flattened greys, blooming hot spots, scan lines, sensor noise
               float t=dot(c, vec3(0.3,0.5,0.2)); t=pow(clamp(t*1.15,0.0,1.0), 0.85); t=mix(t*0.55+0.12, 1.0, smoothstep(0.62, 0.95, t));
               t*=0.93+0.07*sin(vUv.y*900.0); t+=(g-0.5)*0.1; c=vec3(t)*vec3(0.94,1.0,0.96)*mix(0.5,1.0,v); }
@@ -729,7 +766,7 @@ export class Renderer {
     this.cloudU.uNight.value = night; this.cloudU.uHaze.value.copy(sky);
     this.scene.environmentIntensity = lerp(1.35, 0.8, night);
     (this.skirt.material as THREE.MeshBasicMaterial).color.copy(this.skirtCol).multiplyScalar(lerp(1, 0.06, night) * (0.35 + 0.65 * dayK + 0.65 * night));
-    if (this.bloomPass) this.bloomPass.strength = lerp(0.18, 0.28, night);
+    if (this.bloomPass) this.bloomPass.strength = lerp(0.24, 0.39, night);
     this.uSeason.snow.value = g.snow; this.uSeason.mud.value = g.mud; this.uSeason.dry.value = g.dry;
     if (this.grade) this.grade.uniforms.uFlir.value = this.flir ? 1 : 0;
     this.unitMat.emissiveIntensity = this.flir ? 0.75 : 0; // engines and bodies glow in thermal
@@ -920,7 +957,7 @@ export class Renderer {
     f.spawn(x, y + fs * 0.3, z, 0, 0, 0, 0.07, fs * 2.6, 2.4, 1.9, 1.3, 0.8, 0.4);
     for (let i = 0; i < n * 0.4; i++) {
       const a = Math.random() * 6.283, e = Math.random() * 1.5, v = size * (0.8 + Math.random() * 2.2);
-      f.spawn(x, y + 1, z, Math.cos(a) * Math.cos(e) * v, Math.sin(e) * v * 1.1 + size * 0.5, Math.sin(a) * Math.cos(e) * v, 0.22 + Math.random() * 0.3 + size * 0.006, fs * (0.4 + Math.random() * 0.5), 1.7, 0.8, 0.22, 0.55, 0.8, 3.4, -4, 1);
+      f.spawn(x, y + 1, z, Math.cos(a) * Math.cos(e) * v, Math.sin(e) * v * 1.1 + size * 0.5, Math.sin(a) * Math.cos(e) * v, 0.22 + Math.random() * 0.3 + size * 0.006, fs * (0.4 + Math.random() * 0.5), 2.2, 0.59, 0.085, 0.62, 0.8, 3.4, -4, 1);
     }
     for (let i = 0; i < n * 0.45; i++) { // sparks and burning fragments
       const a = Math.random() * 6.283, v = size * (3 + Math.random() * 7);
@@ -965,7 +1002,7 @@ export class Renderer {
           f.spawn(e.x + ux * sz * 0.35, e.y + uy * sz * 0.35, e.z + uz * sz * 0.35, ux * 30, uy * 30, uz * 30, 0.06, sz, 3.4, 2.3, 0.9, 0.9, 0, 0, 0, 1);
           f.spawn(e.x + ux * sz * 0.8, e.y + uy * sz * 0.8, e.z + uz * sz * 0.8, ux * 50, uy * 50, uz * 50, 0.05, sz * 0.6, 3, 1.7, 0.5, 0.8, 0, 0, 0, 1);
           if (Math.random() < 0.25) this.smoke.spawn(e.x, e.y, e.z, ux * 4, 2, uz * 4, 0.7, 1.3, 0.6, 0.6, 0.58, 0.22, 2, 1.5);
-          if (Math.random() < (heavy ? 0.6 : 0.34)) this.beams.push({ ax: e.x + ux * 3, ay: e.y + uy * 3, az: e.z + uz * 3, bx: e.tx!, by: e.ty!, bz: e.tz!, life: 0.07, max: 0.07, w: heavy ? 0.16 : 0.09, c: new THREE.Color(e.c!).multiplyScalar(2.4) });
+          if (Math.random() < (heavy ? 0.6 : 0.34)) this.beams.push({ ax: e.x + ux * 3, ay: e.y + uy * 3, az: e.z + uz * 3, bx: e.tx!, by: e.ty!, bz: e.tz!, life: 0.155, max: 0.155, w: heavy ? 0.21 : 0.12, c: new THREE.Color(e.c!).multiplyScalar(2.4) });
           if (this.night > 0.3 && Math.random() < 0.3) this.flash(e.x, e.y + 1, e.z, heavy ? 900 : 420, 0.07, 0xffc070);
           if (e.ty! < map.groundY(e.tx!, e.tz!) + 9) {
             _c.setHex(map.biome.low);
@@ -1093,7 +1130,21 @@ export class Renderer {
     this.updateEnv(dt, paused);
     this.alpha = alpha;
     this.updateCamera();
+    const sunView = _v.copy(this.sunDir).transformDirection(this.camera.matrixWorldInverse);
+    this.smoke.mat.uniforms.lightDir.value.set(sunView.x, -sunView.y);
+    this.smoke.mat.uniforms.daylight.value = this.flir ? 0.64 : 1 - this.night * 0.83;
     this.consumeEvents();
+    const weather = this.showers.material.uniforms;
+    if (!paused) weather.clock.value += dt;
+    this.rain = g.mud * (1 - g.snow) * smooth(0.12, 0.65, 0.5 + 0.36 * Math.sin(weather.clock.value * 0.073) + 0.22 * g.wind);
+    this.showers.visible = this.rain > 0.01 && !this.flir;
+    if (this.showers.visible) {
+      weather.strength.value = this.rain * (1 - this.night * 0.55);
+      weather.span.value = clamp(this.cam.dist * 1.35, 95, 1400);
+      weather.center.value.set(this.cam.x, map.groundY(this.cam.x, this.cam.z) + weather.span.value * 0.19, this.cam.z);
+      weather.drift.value.set(Math.sin(g.windDir), Math.cos(g.windDir)).multiplyScalar(0.12 * g.wind);
+      if (!paused) weather.offset.value.addScaledVector(weather.drift.value, dt);
+    }
     for (const im of this.ims.values()) (im as any)._n = 0;
     let nSel = 0;
     const seenFrames = new Set<Unit>();
@@ -1319,8 +1370,11 @@ export class Renderer {
       if (nb >= 400) continue;
       const dx = b.bx - b.ax, dy = b.by - b.ay, dz = b.bz - b.az, len = Math.hypot(dx, dy, dz) || 1, k = b.life / b.max;
       _n.set(dx / len, dy / len, dz / len); _q.setFromUnitVectors(_up, _n);
-      _p.set((b.ax + b.bx) / 2, (b.ay + b.by) / 2, (b.az + b.bz) / 2); _v.set(b.w * k, len, b.w * k);
-      _m.compose(_p, _q, _v); this.beamIM.setMatrixAt(nb, _m); this.beamIM.setColorAt(nb, _c.copy(b.c).multiplyScalar(0.3 + 0.7 * k)); nb++;
+      const tip = Math.min(1, (1 - k) * 1.43), tail = Math.max(0, 1 - k * 1.43);
+      const mid = (tip + tail) * 0.5, width = b.w * (0.72 + k * 0.28);
+      _p.set(b.ax + dx * mid, b.ay + dy * mid, b.az + dz * mid);
+      _v.set(width, len * (tip - tail), width);
+      _m.compose(_p, _q, _v); this.beamIM.setMatrixAt(nb, _m); this.beamIM.setColorAt(nb, _c.copy(b.c).multiplyScalar(0.75 + 0.9 * k)); nb++;
     }
     this.beamIM.count = nb; this.beamIM.instanceMatrix.needsUpdate = true; if (this.beamIM.instanceColor) this.beamIM.instanceColor.needsUpdate = true;
     // shock rings
@@ -1442,12 +1496,15 @@ export class Renderer {
       _v.set(0, 1, 0).applyQuaternion(cam.quaternion); v.up.set(_v.x, -_v.y, _v.z);
       cam.getWorldDirection(_v); v.lookAt(v.position.x + _v.x, v.position.y - _v.y, v.position.z + _v.z); v.updateMatrixWorld();
       this.refM.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(v.projectionMatrix).multiply(v.matrixWorldInverse);
+      const raining = this.showers.visible;
+      this.showers.visible = false;
       for (const o of this.noReflect) o.visible = false;
       this.sky.position.copy(v.position); this.sky.updateMatrixWorld();
       const au = rr.shadowMap.autoUpdate; rr.shadowMap.autoUpdate = false;
       rr.setRenderTarget(this.refRT); rr.clear(); rr.render(this.scene, v); rr.setRenderTarget(null);
       rr.shadowMap.autoUpdate = au;
       for (const o of this.noReflect) o.visible = true;
+      this.showers.visible = raining;
       this.sky.position.copy(cam.position); this.sky.updateMatrixWorld();
     }
     if (this.composer) this.composer.render(dt); else this.renderer.render(this.scene, this.camera);

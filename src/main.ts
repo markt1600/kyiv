@@ -175,6 +175,7 @@ function start() {
       while (acc >= DT && n < 12) { for (const a of ses.ais) a.update(); if (ses.auto) ses.helper.update(); game.step(); acc -= DT; n++; }
       if (acc > DT) acc = 0;
     }
+    audio.field?.weather(game.wind, r.rain, !ses.paused && !ses.ended && !document.hidden);
     ses.ui.update(dt, ses.paused);
     r.frame(ses.paused ? 1 : acc / DT, dt, ses.ui.selected, ses.paused);
     if (!ses.ended && (game.over || me.dead)) { ses.ended = true; setTimeout(() => showEnd(ses), 2500); }
@@ -222,6 +223,7 @@ function showEnd(ses: Session, surrendered = false) {
 
 function quit() {
   if (!S) return;
+  audio.field?.weather(0, 0, false);
   cancelAnimationFrame(S.raf); S.ui.dispose(); S.r.dispose(); S = null;
   audio.music?.stop(); audio.music?.start(); backdrop.start();
   setTimeout(startAttract, 50);
@@ -233,7 +235,7 @@ function quit() {
 
 $('btnStart').onclick = start;
 // a backgrounded tab should not keep fighting (or draining the battery)
-document.addEventListener('visibilitychange', () => { if (document.hidden && S && !S.paused && !S.ended) { S.paused = true; $('pause').classList.remove('hidden'); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) audio.field?.weather(0, 0, false); if (document.hidden && S && !S.paused && !S.ended) { S.paused = true; $('pause').classList.remove('hidden'); } });
 $('btnResume').onclick = () => { if (S) { S.paused = false; $('pause').classList.add('hidden'); } };
 // abandoning a battle in progress is a surrender: the war stops where it stands and the final tally is shown
 $('btnQuit').onclick = () => {

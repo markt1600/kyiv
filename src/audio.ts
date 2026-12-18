@@ -1,7 +1,13 @@
+import { Battlefield } from './battlefield';
 // Fully synthesized sound effects (WebAudio). No samples.
 export class Audio {
   ctx: AudioContext | null = null; private master!: GainNode; private noise!: AudioBuffer;
   private last: Record<string, number> = {}; private voices = 0; volume = 0.5; music: Music | null = null; musicLim: DynamicsCompressorNode | null = null;
+
+  field?: Battlefield;
+  private pan = 0;
+  private distance = 0;
+  locate(pan: number, distance: number) { this.pan = pan; this.distance = distance; }
 
   init() {
     if (this.ctx) { this.ctx.resume(); return; }
@@ -23,7 +29,7 @@ export class Audio {
       const n = this.ctx.sampleRate; this.noise = this.ctx.createBuffer(1, n, n);
       const d = this.noise.getChannelData(0); for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
       this.music = new Music(this.ctx, comp, this.noise);
-      this.master.connect(this.music.reverbIn(0.22));
+      this.field = new Battlefield(this.ctx, this.master);
     } catch { this.ctx = null; }
   }
   setVolume(v: number) { this.volume = v; if (this.ctx) this.master.gain.value = v * 0.8; }
@@ -42,32 +48,17 @@ export class Audio {
     o.connect(g); g.connect(this.master); o.start(t); o.stop(t + dur + 0.02);
     this.voices++; o.onended = () => this.voices--;
   }
-  private burst(dur: number, vol: number, f0: number, f1: number, q = 0.7) {
-    const c = this.ctx!, t = c.currentTime, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
-    s.buffer = this.noise; s.loop = true; f.type = 'lowpass'; f.Q.value = q;
-    f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(Math.max(30, f1), t + dur);
-    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    s.connect(f); f.connect(g); g.connect(this.master); s.start(t, Math.random()); s.stop(t + dur + 0.02);
-    this.voices++; s.onended = () => this.voices--;
+  private report(kind: Parameters<Battlefield['play']>[0], volume: number, gap: number) {
+    if (!this.field || volume < 0.03 || !this.ok(kind, gap, volume)) return;
+    this.voices++;
+    this.field.play(kind, volume, this.pan, this.distance, () => this.voices--);
   }
-  /** v: 0..1 loudness from distance */
-  /** small-arms / autocannon fire: a dry crack with a little body behind it */
-  gun(v: number, heavy = false) {
-    if (v < 0.03 || !this.ok(heavy ? 'gn2' : 'gn', heavy ? 0.07 : 0.045, v)) return;
-    this.burst(heavy ? 0.13 : 0.07, (heavy ? 0.26 : 0.16) * v, heavy ? 3200 : 5200 + Math.random() * 1800, heavy ? 300 : 900, 0.9);
-    this.tone('square', heavy ? 150 : 230 + Math.random() * 60, 60, heavy ? 0.09 : 0.045, (heavy ? 0.16 : 0.07) * v);
-  }
-  /** mortar tube / grenade launcher */
-  thump(v: number) { if (v < 0.03 || !this.ok('th', 0.08, v)) return; this.tone('sine', 170, 55, 0.16, 0.3 * v); this.burst(0.1, 0.1 * v, 900, 200); }
-  cannon(v: number, big: boolean) {
-    if (v < 0.03 || !this.ok('cn', 0.06, v)) return;
-    this.burst(big ? 0.5 : 0.22, (big ? 0.5 : 0.28) * v, big ? 900 : 1600, 90); this.tone('sine', big ? 90 : 140, 40, big ? 0.4 : 0.18, 0.4 * v);
-  }
-  missile(v: number) { if (v < 0.03 || !this.ok('ms', 0.07, v)) return; this.burst(0.35, 0.14 * v, 600, 3000, 2); }
+  gun(v: number, heavy = false) { this.report(heavy ? 'auto' : 'rifle', v * 0.65, heavy ? 0.07 : 0.045); }
+  thump(v: number) { this.report('tube', v, 0.08); }
+  cannon(v: number, big: boolean) { this.report(big ? 'heavy' : 'tank', v, 0.07); }
+  missile(v: number) { this.report('rocket', v * 0.69, 0.07); }
   boom(v: number, size: number) {
-    if (v < 0.03 || !this.ok('bm', 0.05, Math.min(1, v * 1.5))) return;
-    const s = Math.min(1, size / 20);
-    this.burst(0.35 + s * 0.9, (0.28 + s * 0.4) * v, 1400 - s * 700, 40); this.tone('sine', 110 - s * 50, 28, 0.3 + s * 0.6, (0.3 + s * 0.32) * v);
+    this.report(size >= 14 ? 'blast' : 'impact', v * (0.46 + 0.54 * Math.min(1, size / 24)), 0.055);
   }
   ui(kind: 'click' | 'order' | 'error' | 'done' | 'alert' | 'place') {
     if (!this.ok('ui' + kind, kind === 'alert' ? 4 : 0.04)) return;

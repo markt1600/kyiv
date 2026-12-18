@@ -70,7 +70,12 @@ export class UI {
 
   private onEvent(e: any, vis: boolean) {
     const c = this.r.cam, a = this.audio;
-    const v = vis ? clamp(1.25 - Math.hypot(e.x - c.x, e.z - c.z) / (c.dist * 1.4 + 150), 0, 1) * clamp(600 / c.dist, 0.25, 1) : 0;
+    // Use the camera's right axis, including free look. Keep unseen global cues centred.
+    const right = this.r.camera.matrixWorld.elements, dx = e.x - c.x, dz = e.z - c.z;
+    const distance = Math.hypot(dx, dz);
+    const lateral = dx * right[0] + dz * right[2];
+    a.locate(vis ? clamp(lateral / Math.max(18, distance, c.dist * 0.48), -0.88, 0.88) : 0, vis ? distance : 0);
+    const v = vis ? clamp(1.25 - distance / (c.dist * 1.4 + 150), 0, 1) * clamp(600 / c.dist, 0.25, 1) : 0;
     // battle heat drives the score: what you can see counts, your own losses count double
     const own = e.u && e.u.team === this.me;
     if (vis || own) this.heat += (e.t === 'beam' ? 0.12 : e.t === 'muzzle' ? 0.22 : e.t === 'boom' ? 0.25 : e.t === 'die' ? (own ? 2.2 : 1.2) : e.t === 'alert' && own ? (e.u.def.commander ? 6 : 1.5) : 0);

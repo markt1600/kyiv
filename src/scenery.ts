@@ -317,7 +317,7 @@ export class Scenery {
       mottle(sh);
       sh.uniforms.uTime = this.uTime; sh.uniforms.uSnow = this.uSnow; sh.uniforms.uBare = this.uBare;
       // deciduous leaves (left half of the atlas) thin out through autumn and are gone by winter
-      sh.fragmentShader = 'uniform float uSnow, uBare;\n' + sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n if (vMapUv.x < 0.5) diffuseColor.a -= uBare;').replace('diffuseColor.rgb *= 0.45 + 1.15*og;', 'diffuseColor.rgb *= 0.45 + 1.15*og;\n diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.83, 0.88) * clamp(max(vColor.r, max(vColor.g, vColor.b)) * 2.0, 0.0, 1.0), uSnow * smoothstep(0.42, 0.8, og + vOp.y*0.035) * 0.62);');
+      sh.fragmentShader = 'uniform float uSnow, uBare;\n' + sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n if (vMapUv.x < 0.5) diffuseColor.a -= uBare;').replace('diffuseColor.rgb *= 0.45 + 1.15*og;', 'diffuseColor.rgb *= 0.45 + 1.15*og;\n diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.28,0.58,0.14))), 0.28) * vec3(1.12,0.93,0.99);\n diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.83, 0.88) * clamp(max(vColor.r, max(vColor.g, vColor.b)) * 2.0, 0.0, 1.0), uSnow * smoothstep(0.42, 0.8, og + vOp.y*0.035) * 0.62);');
       sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
         #ifdef USE_INSTANCING
         float swy = max(0.0, transformed.y); float sph = instanceMatrix[3].x*0.13 + instanceMatrix[3].z*0.11;
